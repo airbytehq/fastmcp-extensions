@@ -69,7 +69,10 @@ app = mcp_server(display_name="my-server", auth=auth)
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
+from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal
@@ -376,6 +379,45 @@ def _build_oidc_proxy(config: OIDCAuthConfig, base_url: str | None) -> OIDCProxy
     return (config.proxy_factory or OIDCProxy)(**proxy_kwargs)
 
 
+def _multi_auth_verifiers(
+    verifiers: list[TokenVerifier],
+) -> Mapping[str, TokenVerifier] | list[TokenVerifier]:
+    # Older MultiAuth versions take only a list. Preserve inferred IDs unless
+    # they collide: FastMCP uses them to qualify the authenticated client ID.
+    infer_id: Callable[[AuthProvider], str] | None = getattr(
+        MultiAuth, "_configured_source_id", None
+    )
+    if infer_id is None:
+        return verifiers
+    source_ids = [infer_id(verifier) for verifier in verifiers]
+    counts = Counter(source_ids)
+    if len(counts) == len(verifiers):
+        return verifiers
+
+    named_verifiers: dict[str, TokenVerifier] = {}
+    for source_id, verifier in zip(source_ids, verifiers, strict=True):
+        if counts[source_id] > 1 and isinstance(verifier, JWTVerifier):
+            allowed_client_ids = (
+                sorted(verifier.allowed_client_ids)
+                if isinstance(verifier, ClientAllowlistJWTVerifier)
+                else None
+            )
+            policy = json.dumps(
+                [
+                    verifier.audience,
+                    verifier.algorithm,
+                    sorted(verifier.required_scopes),
+                    allowed_client_ids,
+                ],
+                separators=(",", ":"),
+            )
+            source_id = f"{source_id}:{hashlib.sha256(policy.encode()).hexdigest()}"
+        if source_id in named_verifiers:
+            return verifiers
+        named_verifiers[source_id] = verifier
+    return named_verifiers
+
+
 def _assemble_auth(
     *,
     server: AuthProvider | None,
@@ -388,20 +430,14 @@ def _assemble_auth(
     Returns the single provider when only one is configured, a `MultiAuth`
     when several are, or `None` when nothing is configured.
     """
-    if server is not None and verifiers:
-        return MultiAuth(
-            server=server,
-            verifiers=verifiers,
-            base_url=base_url,
-            required_scopes=required_scopes,
-        )
-    if server is not None:
+    if server is not None and not verifiers:
         return server
-    if len(verifiers) == 1 and not required_scopes:
+    if server is None and len(verifiers) == 1 and not required_scopes:
         return verifiers[0]
     if verifiers:
         return MultiAuth(
-            verifiers=verifiers,
+            server=server,
+            verifiers=_multi_auth_verifiers(verifiers),
             base_url=base_url,
             required_scopes=required_scopes,
         )
