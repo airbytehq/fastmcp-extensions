@@ -18,7 +18,6 @@ from fastmcp.server.auth.oidc_proxy import OIDCProxy
 from fastmcp.server.auth.providers.jwt import (
     JWTVerifier,
     RSAKeyPair,
-    StaticTokenVerifier,
 )
 
 from fastmcp_extensions.auth import (
@@ -37,8 +36,8 @@ _PUBLIC_KEY = RSAKeyPair.generate().public_key
 _KEY_PAIR = RSAKeyPair.generate()
 
 
-def _static_verifier(name: str = "tok") -> StaticTokenVerifier:
-    return StaticTokenVerifier({name: {"client_id": "test", "scopes": []}})
+def _jwt_verifier(issuer: str) -> JWTVerifier:
+    return JWTVerifier(public_key=_PUBLIC_KEY, issuer=issuer)
 
 
 @pytest.mark.unit
@@ -100,12 +99,14 @@ def test_assemble_auth_branches(
     required_scopes: list[str] | None,
     expected: object,
 ) -> None:
-    server: AuthProvider | None = _static_verifier("server") if has_server else None
-    verifiers = [_static_verifier(f"v{i}") for i in range(num_verifiers)]
+    server: AuthProvider | None = _jwt_verifier("server") if has_server else None
+    verifiers: list[TokenVerifier] = [
+        _jwt_verifier(f"v{i}") for i in range(num_verifiers)
+    ]
 
     result = _assemble_auth(
         server=server,
-        verifiers=verifiers,  # ty: ignore[invalid-argument-type]  # The test passes a deliberately invalid verifier collection.
+        verifiers=verifiers,
         base_url=None,
         required_scopes=required_scopes,
     )
