@@ -76,6 +76,28 @@ def test_build_mcp_auth_multiple_verifiers_returns_multiauth() -> None:
 
 
 @pytest.mark.unit
+def test_build_mcp_auth_accepts_shared_jwks_with_distinct_audiences() -> None:
+    issuer = "https://issuer.example"
+    jwks_uri = f"{issuer}/jwks"
+    audiences = ["first", "second"]
+    auth = build_mcp_auth(
+        jwt=[
+            JWTAuthConfig(issuer=issuer, jwks_uri=jwks_uri, audience=audience)
+            for audience in audiences
+        ]
+    )
+    assert isinstance(auth, MultiAuth)
+    assert len(auth.verifiers) == len(audiences)
+    for verifier, audience in zip(auth.verifiers, audiences, strict=True):
+        assert isinstance(verifier, JWTVerifier)
+        assert (verifier.issuer, verifier.jwks_uri, verifier.audience) == (
+            issuer,
+            jwks_uri,
+            audience,
+        )
+
+
+@pytest.mark.unit
 def test_jwt_config_requires_key_material() -> None:
     with pytest.raises(ValueError, match=r"jwks_uri.*public_key"):
         JWTAuthConfig()
