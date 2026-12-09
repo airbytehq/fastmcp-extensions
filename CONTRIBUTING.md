@@ -49,6 +49,6 @@ See GitHub's
 
 ## 🚀 Releasing
 
-This project uses [`semantic-pr-release-drafter`](https://github.com/airbytehq/semantic-pr-release-drafter) for automated release management. Merging to `main` publishes the release automatically, which triggers the PyPI publish. Running the Release Drafter workflow manually via `workflow_dispatch` only refreshes the draft — it can then be published by hand from the [releases page](https://github.com/airbytehq/fastmcp-extensions/releases).
+The Release Drafter workflow uses [`semantic-pr-release-drafter`](https://github.com/airbytehq/semantic-pr-release-drafter) to refresh the draft release and attach package artifacts after a merge to `main` or a manual run. To publish to PyPI, publish the draft from the [releases page](https://github.com/airbytehq/fastmcp-extensions/releases).
 
 ℹ️ For more detailed instructions, please see the [Releasing Guide](https://github.com/airbytehq/semantic-pr-release-drafter/blob/main/docs/releasing.md).
