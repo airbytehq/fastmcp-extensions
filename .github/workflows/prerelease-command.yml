@@ -39,7 +39,7 @@ jobs:
 
       - name: Post or update comment with job run link
         id: first-comment-action
-        uses: peter-evans/create-or-update-comment@v5
+        uses: peter-evans/create-or-update-comment@v5.0.0
         with:
           comment-id: ${{ github.event.inputs.comment-id }}
           issue-number: ${{ github.event.inputs.pr }}
@@ -50,24 +50,29 @@ jobs:
             > [Check job output.](${{ steps.vars.outputs.run-url }})
 
       - name: Checkout to get latest tag
-        uses: actions/checkout@v7
+        uses: actions/checkout@v7.0.1
         with:
           fetch-depth: 0
 
       - name: Compute prerelease version
         id: version
+        env:
+          PR_NUMBER: ${{ github.event.inputs.pr }}
         run: |
+          set -e
+          [[ ! "$PR_NUMBER" =~ ^[1-9][0-9]*$ ]] \
+            && echo "::error::Invalid PR number: $PR_NUMBER" \
+            && exit 1
           # Get the latest tag version (strip 'v' prefix if present)
           LATEST_TAG=$(git describe --tags --abbrev=0 2>/dev/null || echo "v0.0.0")
           BASE_VERSION=${LATEST_TAG#v}
           # Create a unique prerelease version using PR number and run ID
           # Format: {base}.dev{pr_number}{run_id} (e.g., 0.2.0.dev26123456789)
-          PRERELEASE_VERSION="${BASE_VERSION}.dev${{ github.event.inputs.pr }}${{ github.run_id }}"
-          echo "version=$PRERELEASE_VERSION" >> $GITHUB_OUTPUT
-          echo "Computed prerelease version: $PRERELEASE_VERSION"
+          PRERELEASE_VERSION="${BASE_VERSION}.dev${PR_NUMBER}${GITHUB_RUN_ID}"
+          echo "version=$PRERELEASE_VERSION" | tee -a "$GITHUB_OUTPUT"
 
       - name: Authenticate as GitHub App
-        uses: actions/create-github-app-token@v3
+        uses: actions/create-github-app-token@v3.4.0
         id: get-app-token
         with:
           app-id: ${{ secrets.OCTAVIA_BOT_APP_ID }}
@@ -75,7 +80,7 @@ jobs:
 
       - name: Trigger publish workflow
         id: trigger-publish
-        uses: the-actions-org/workflow-dispatch@v4
+        uses: the-actions-org/workflow-dispatch@v4.0.0
         with:
           workflow: publish.yml
           token: ${{ steps.get-app-token.outputs.token }}
@@ -94,7 +99,7 @@ jobs:
 
       - name: Append success comment
         if: success()
-        uses: peter-evans/create-or-update-comment@v5
+        uses: peter-evans/create-or-update-comment@v5.0.0
         with:
           comment-id: ${{ steps.first-comment-action.outputs.comment-id }}
           issue-number: ${{ github.event.inputs.pr }}
@@ -113,7 +118,7 @@ jobs:
 
       - name: Append failure comment
         if: failure()
-        uses: peter-evans/create-or-update-comment@v5
+        uses: peter-evans/create-or-update-comment@v5.0.0
         with:
           comment-id: ${{ steps.first-comment-action.outputs.comment-id }}
           issue-number: ${{ github.event.inputs.pr }}
