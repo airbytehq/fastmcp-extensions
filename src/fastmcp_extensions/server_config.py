@@ -122,11 +122,21 @@ class MCPServerConfig:
             KeyError: If the config argument name is not registered.
             ValueError: If the config is required but no value can be resolved.
         """
+        return _resolve_config_arg(self._get_config_arg(name))
+
+    def _get_config_arg(self, name: str) -> MCPServerConfigArg:
         if name not in self._config_args_by_name:
             raise KeyError(f"Unknown config argument: {name}")
+        return self._config_args_by_name[name]
 
-        config_arg = self._config_args_by_name[name]
-        return _resolve_config_arg(config_arg)
+    def _get_config_layers(self, name: str) -> tuple[str, str]:
+        """Return operator and request values for a composable restriction."""
+        config_arg = self._get_config_arg(name)
+        request_value = _resolve_request_config_arg(config_arg)
+        env_value = _resolve_env_config_arg(config_arg)
+        if env_value is None and request_value is None:
+            return _resolve_default_config_arg(config_arg), ""
+        return env_value or "", request_value or ""
 
 
 def near_miss_url_param_error(given: str, expected: str) -> str:
@@ -200,18 +210,28 @@ def _resolve_config_arg(config_arg: MCPServerConfigArg) -> str:
         ValueError: If the config is required but no value can be resolved.
     """
 
-    def _apply_normalize(value: str) -> str | None:
-        """Apply normalize_fn if configured, otherwise return value as-is."""
-        if config_arg.normalize_fn is not None:
-            return config_arg.normalize_fn(value)
-        return value
+    request_value = _resolve_request_config_arg(config_arg)
+    if request_value is not None:
+        return request_value
+    env_value = _resolve_env_config_arg(config_arg)
+    if env_value is not None:
+        return env_value
+    return _resolve_default_config_arg(config_arg)
 
+
+def _normalize_config_value(config_arg: MCPServerConfigArg, value: str) -> str | None:
+    if config_arg.normalize_fn is not None:
+        return config_arg.normalize_fn(value)
+    return value
+
+
+def _resolve_request_config_arg(config_arg: MCPServerConfigArg) -> str | None:
     if config_arg.http_header_key:
         headers = get_http_headers()
         if headers:
             header_value = _get_header_value(headers, config_arg.http_header_key)
             if header_value:
-                normalized = _apply_normalize(header_value)
+                normalized = _normalize_config_value(config_arg, header_value)
                 if normalized is not None:
                     return normalized
 
@@ -231,17 +251,20 @@ def _resolve_config_arg(config_arg: MCPServerConfigArg) -> str:
                 None,
             )
             if query_value is not None:
-                normalized = _apply_normalize(query_value)
-                if normalized is not None:
-                    return normalized
+                return _normalize_config_value(config_arg, query_value)
 
+    return None
+
+
+def _resolve_env_config_arg(config_arg: MCPServerConfigArg) -> str | None:
     if config_arg.env_var:
         env_value = os.environ.get(config_arg.env_var)
         if env_value:
-            normalized = _apply_normalize(env_value)
-            if normalized is not None:
-                return normalized
+            return _normalize_config_value(config_arg, env_value)
+    return None
 
+
+def _resolve_default_config_arg(config_arg: MCPServerConfigArg) -> str:
     if config_arg.default is not None:
         default = config_arg.default
         if isinstance(default, str):
