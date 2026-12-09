@@ -40,7 +40,7 @@ Documentation = "https://github.com/airbytehq/fastmcp-extensions#readme"
 
 [project.optional-dependencies]
 cli = [
-    "cyclopts>=4.0.0,<5.0",
+    "cyclopts>=4.0.0,<6.0",
     "rich>=13.0,<14.0",
 ]
 otel = [
@@ -48,7 +48,7 @@ otel = [
     "opentelemetry-exporter-otlp-proto-http>=1.28,<2",
 ]
 dev = [
-    "cyclopts>=4.0.0,<5.0",
+    "cyclopts>=4.0.0,<6.0",
     "rich>=13.0,<14.0",
     "opentelemetry-sdk>=1.28,<2",
     "opentelemetry-exporter-otlp-proto-http>=1.28,<2",
