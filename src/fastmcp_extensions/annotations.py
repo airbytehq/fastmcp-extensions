@@ -88,6 +88,13 @@ itself becomes `tool.meta` (the wire `meta` field); the key is never sent on
 the wire.
 """
 
+TOOL_TITLE_KEY = "_fastmcp_extensions_title"
+"""Internal registration-time key carrying the tool's top-level title.
+
+Set by `@mcp_tool(title=...)` and popped at registration time — the value is
+passed to `app.tool(title=...)`; the key is never sent on the wire.
+"""
+
 TOOL_APP_KEY = "_fastmcp_extensions_app"
 """Internal registration-time key carrying the tool's `AppConfig`.
 
@@ -110,6 +117,23 @@ Set by `@mcp_tool(required_capabilities=...)` /
 `@mcp_provider(required_capabilities=...)` (and the
 `requires_client_filesystem` / `app=` sugar) and popped at registration
 time into `ToolTraits.required_capabilities` — it is never sent on the wire.
+"""
+
+TOOL_UI_OPTIONAL_KEY = "_fastmcp_extensions_ui_optional"
+"""Internal registration-time key for an MCP Apps UI rendering capability."""
+
+TOOL_TRACING_KEY = "_fastmcp_extensions_tracing"
+"""Internal registration-time key carrying the tool's tracing option.
+
+Set by `@mcp_tool(tracing=...)` and popped at registration time into
+`ToolTraits.tracing` — it is never sent on the wire.
+"""
+
+TOOL_EXTRA_HELP_KEY = "_fastmcp_extensions_extra_help"
+"""Internal registration-time key carrying a tool's extra help text factory.
+
+Set by `@mcp_tool(extra_help_text=...)` when callable and popped at registration
+time — it is never sent on the wire.
 """
 
 

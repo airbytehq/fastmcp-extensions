@@ -9,10 +9,11 @@ from __future__ import annotations
 
 import functools
 import inspect
+import types
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, get_args
+from typing import Annotated, Any, Union, get_args, get_origin, get_type_hints
 
 from fastmcp import FastMCP
 from fastmcp.dependencies import Depends
@@ -24,8 +25,12 @@ from mcp.types import ToolAnnotations
 from fastmcp_extensions.annotations import (
     ANNOTATION_MCP_MODULE,
     TOOL_APP_KEY,
+    TOOL_EXTRA_HELP_KEY,
     TOOL_META_KEY,
     TOOL_REQUIRES_KEY,
+    TOOL_TITLE_KEY,
+    TOOL_TRACING_KEY,
+    TOOL_UI_OPTIONAL_KEY,
     UI_META_KEY,
     WITH_STATE_ANNOTATION,
     _canonical_annotation_key,
@@ -48,7 +53,9 @@ from fastmcp_extensions.session_state import (
 from fastmcp_extensions.tool_traits import (
     Capability,
     MutationClass,
+    RequiresCapability,
     ToolTraits,
+    get_tool_traits,
     set_tool_traits,
 )
 
@@ -95,6 +102,12 @@ def _split_annotations(
     return (ToolAnnotations(**standard) if standard else None, extras)
 
 
+def _default_tool_title(name: str) -> str:
+    """Derive a sentence-case title from a registered tool name."""
+    title = name.replace("_", " ")
+    return title[:1].upper() + title[1:]
+
+
 def _constant(value: Any) -> Callable[[], Any]:
     """Return a zero-argument dependency factory yielding `value`."""
 
@@ -102,6 +115,20 @@ def _constant(value: Any) -> Callable[[], Any]:
         return value
 
     return _factory
+
+
+def _with_extra_help(
+    callable_fn: Callable[..., Any],
+    text: str,
+) -> Callable[..., Any]:
+    """Wrap a tool with registration-specific help text."""
+
+    @functools.wraps(callable_fn)
+    def wrapper(*args: Any, **kwargs: Any) -> Any:
+        return callable_fn(*args, **kwargs)
+
+    wrapper.__doc__ = ((callable_fn.__doc__ or "") + "\n\n" + text).rstrip()
+    return wrapper
 
 
 def _exclude_parameters(
@@ -143,6 +170,79 @@ def _exclude_parameters(
         parameters=rebound_parameters
     )
     return wrapper
+
+
+def _validate_capability_gated_args(
+    callable_fn: Callable[..., Any],
+    capability_gated_args: Mapping[str, frozenset[str]],
+) -> None:
+    """Validate that gated parameters exist and have defaults."""
+    signature = inspect.signature(callable_fn)
+    function_name = getattr(callable_fn, "__name__", callable_fn)
+    for name in capability_gated_args:
+        parameter = signature.parameters.get(name)
+        if parameter is None:
+            raise ValueError(
+                f"register_mcp_tools: cannot capability-gate parameter '{name}' "
+                f"of {function_name!r}: the parameter does not exist in the "
+                "tool signature."
+            )
+        if parameter.default is inspect.Parameter.empty:
+            raise ValueError(
+                f"register_mcp_tools: cannot capability-gate parameter '{name}' "
+                f"of {function_name!r}: capability-gated parameters must declare "
+                "a default value."
+            )
+
+
+def _get_capability_gated_args(
+    callable_fn: Callable[..., Any],
+) -> dict[str, frozenset[str]]:
+    """Collect `RequiresCapability` markers from a callable's annotations."""
+    try:
+        annotations = get_type_hints(callable_fn, include_extras=True)
+    except (NameError, SyntaxError, TypeError):
+        annotations = {}
+    parameters = inspect.signature(callable_fn).parameters
+    annotations_to_check = [
+        (name, annotation)
+        for name, annotation in annotations.items()
+        if name != "return"
+    ]
+    annotations_to_check.extend(
+        (name, parameter.annotation)
+        for name, parameter in parameters.items()
+        if name not in annotations
+    )
+    gated_args: dict[str, frozenset[str]] = {}
+    for name, annotation in annotations_to_check:
+        requirements = _capabilities_from_annotation(annotation)
+        if requirements:
+            gated_args[name] = requirements
+    return gated_args
+
+
+def _capabilities_from_annotation(annotation: Any) -> frozenset[str]:
+    if isinstance(annotation, str):
+        return frozenset()
+    origin = get_origin(annotation)
+    arguments = get_args(annotation)
+    if origin is Annotated and arguments:
+        requirements = {
+            capability
+            for marker in arguments[1:]
+            if isinstance(marker, RequiresCapability)
+            for capability in marker.capabilities
+        }
+        requirements.update(_capabilities_from_annotation(arguments[0]))
+        return frozenset(requirements)
+    if origin in (Union, types.UnionType):
+        return frozenset(
+            capability
+            for argument in arguments
+            for capability in _capabilities_from_annotation(argument)
+        )
+    return frozenset()
 
 
 class _ProviderToolAnnotations(Transform):
@@ -204,13 +304,15 @@ class _ProviderToolAnnotations(Transform):
             )
             if annotation_type is not type(None)
         )
+        existing_traits = get_tool_traits(self._app, tool.name)
         required_capabilities = self._traits.required_capabilities
-        if (tool.meta or {}).get(UI_META_KEY):
+        if (tool.meta or {}).get(UI_META_KEY) and not existing_traits.ui_optional:
             required_capabilities = required_capabilities | {Capability.UI}
         set_tool_traits(
             self._app,
             tool.name,
-            ToolTraits(
+            replace(
+                existing_traits,
                 mcp_module=self._traits.mcp_module,
                 required_capabilities=required_capabilities,
             ),
@@ -320,19 +422,47 @@ def register_mcp_tools(
         registration_annotations = dict(annotations)
         state_type = registration_annotations.pop(WITH_STATE_ANNOTATION, None)
         tool_meta = dict(registration_annotations.pop(TOOL_META_KEY, None) or {})
+        tool_title = registration_annotations.pop(TOOL_TITLE_KEY, None)
         tool_app = registration_annotations.pop(TOOL_APP_KEY, None)
+        extra_help_factory = registration_annotations.pop(TOOL_EXTRA_HELP_KEY, None)
+        ui_optional = bool(registration_annotations.pop(TOOL_UI_OPTIONAL_KEY, False))
+        capability_gated_args = _get_capability_gated_args(callable_fn)
+        if exclude_args:
+            excluded = set(exclude_args)
+            capability_gated_args = {
+                name: capabilities
+                for name, capabilities in capability_gated_args.items()
+                if name not in excluded
+            }
+        _validate_capability_gated_args(callable_fn, capability_gated_args)
         required_capabilities: frozenset[str] = frozenset(
             registration_annotations.pop(TOOL_REQUIRES_KEY, None) or ()
         )
         traits = ToolTraits(
             mcp_module=registration_annotations.pop(ANNOTATION_MCP_MODULE, None),
             required_capabilities=required_capabilities,
+            ui_optional=ui_optional,
+            capability_gated_args=capability_gated_args,
+            tracing=registration_annotations.pop(TOOL_TRACING_KEY, True),
         )
+        if extra_help_factory is not None:
+            extra_help_text = extra_help_factory()
+            if extra_help_text:
+                callable_fn = _with_extra_help(callable_fn, extra_help_text)
         if state_type is not None:
             state_types.add(state_type)
             callable_fn = prepare_stateful_tool(callable_fn, state_type, app)
         if exclude_args:
             callable_fn = _exclude_parameters(callable_fn, exclude_args)
+
+        registered_tool_name = (
+            getattr(callable_fn, "__name__", None) or callable_fn.__class__.__name__
+        )
+        if tool_title is None:
+            tool_title = registration_annotations.get("title")
+        if tool_title is None:
+            tool_title = _default_tool_title(registered_tool_name)
+        registration_annotations["title"] = tool_title
 
         standard_annotations, extras = _split_annotations(registration_annotations)
         if extras:
@@ -345,6 +475,7 @@ def register_mcp_tools(
             )
         app.tool(
             callable_fn,
+            title=tool_title,
             annotations=standard_annotations,
             meta=tool_meta or None,
             app=tool_app,

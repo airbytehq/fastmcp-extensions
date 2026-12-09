@@ -13,13 +13,14 @@ Baseline [FastMCP](https://github.com/jlowin/fastmcp) is the protocol engine: it
 5. 🧩 **MCP Apps UI support without per-server wiring** - Link a tool to a UI resource with `app=AppConfig(...)`, opt into the standard filters, and the library hides it from clients that cannot render MCP Apps UI (detected via the standard `_meta.ui` marker). `run_mcp_http_server()` carries the client's extension declaration through stateless HTTP automatically. See [MCP Apps UI support](#mcp-apps-ui-support).
 6. 🛡️ **Capability gating, safe in local _and_ hosted deploys** - The standard `capability_filter` hides tools whose built-in or deployment-defined `required_capabilities` are unavailable. Custom capability resolvers fail closed and cannot override built-in capabilities; the filesystem gate is forced off under HTTP regardless of configuration. Call `assert_http_trusted_execution_disabled()` at HTTP startup to fail loudly on an unsafe configuration.
 7. 🧵 **Deferred registration, solved** - `@mcp_tool` / `@mcp_prompt` / `@mcp_resource` tag tools, prompts, and resources into a registry (auto-detecting the domain from the file stem), and the domain-filtered `register_*` functions register them in one call — organize by domain without fighting import order.
-8. 🏭 **A server factory with fewer moving parts** - `mcp_server()` hands you a FastMCP instance that already has a server-info resource, optional asset discovery, and credential resolution from HTTP headers or env vars via `get_mcp_config` — typed pieces instead of hand-wired boilerplate.
+8. 🏭 **A server factory with fewer moving parts** - `mcp_server()` hands you a FastMCP instance that already has a server-info resource, optional asset discovery, and config resolution from HTTP headers, non-sensitive URL query params, or env vars via `get_mcp_config` — typed pieces instead of hand-wired boilerplate.
 9. 🖥️ **One codebase, two front-ends** - `cli_app()` is the CLI counterpart of `mcp_server()`: shared tool functions and the same telemetry sinks can power both surfaces. Write a tool once; call it from the command line and expose it over MCP.
 10. 📖 **Auto-generated docs for every tool** - A Markdown docs generator (Docusaurus- and pdoc-compatible) renders your tool surface from the source of truth, giving every tool its own URL anchor to share with stakeholders. Documenting and announcing changes stops being a manual step.
 11. 📈 **Telemetry that's free until you want it** - Sentry, Segment, and structured-log sinks record timing, success, and error type across both MCP and CLI paths. Sentry and Segment are no-ops unless you supply their keys, so the telemetry wiring can ship in the base template.
 12. 🌐 **Browser-friendly landing page** - A registrable landing page so a browser `GET` on your MCP HTTP endpoint returns something human-readable instead of an error.
 13. 🧪 **Test and debug tooling** - `call_mcp_tool` / `run_tool_test` / `run_http_tool_test` exercise tools with JSON args over stdio and HTTP, and tool-list measurement catches context-window truncation before it bites an agent.
-14. 🧱 **A buffer against major-version churn** - Servers build against this library's API, not FastMCP's internals, so a FastMCP major bump lands here first. Through the 2.x→3.x transition this library supported both lines during the overlap and the servers on top needed little or no rework; it now targets FastMCP 4.x, having absorbed the 3.x→4.x move the same way.
+14. 🔭 **Tracing behind an allowlist** - `TelemetryConfig(tool_tracing=True)` exports one OpenTelemetry span per tool call with its outcome, error category, client, and argument and result shape. Every span is rebuilt from an allowlist before export, so results and exception messages stay in the process. A value leaves only for an argument recorded as `VALUE` and for the opt-in `intent` text. See [Tool-Call Tracing](https://github.com/airbytehq/fastmcp-extensions/blob/main/docs/TELEMETRY.md).
+15. 🧱 **A buffer against major-version churn** - Servers build against this library's API, not FastMCP's internals, so a FastMCP major bump lands here first. Through the 2.x→3.x transition this library supported both lines during the overlap and the servers on top needed little or no rework; it now targets FastMCP 4.x, having absorbed the 3.x→4.x move the same way.
 
 ## Upgrading to 0.x (FastMCP 4)
 
@@ -73,13 +74,13 @@ uv add fastmcp-extensions
 
 ### Using the MCP Server Factory
 
-The `mcp_server` function creates a FastMCP instance with built-in server info resources and optional credential resolution:
+The `mcp_server` function creates a FastMCP instance with built-in server info resources and optional credential resolution. `package_name` is the installed distribution used for version reporting; when omitted, it is derived from the calling module's installed distribution.
 
 ```python
 from fastmcp_extensions import mcp_server, MCPServerConfigArg
 
 app = mcp_server(
-    name="my-mcp-server",
+    display_name="my-mcp-server",
     package_name="my-package",
     advertised_properties={
         "docs_url": "https://github.com/org/repo",
@@ -217,7 +218,7 @@ from fastmcp_extensions import (
     mcp_server,
 )
 
-app = mcp_server(name="my-mcp-server", package_name="my-package")
+app = mcp_server(display_name="my-mcp-server", package_name="my-package")
 
 # The server decides its env-var names and maps them into typed configs. Read
 # every field with os.getenv and only build the config once all are present, so
@@ -330,7 +331,7 @@ from fastmcp.apps import AppConfig
 from fastmcp_extensions import mcp_server, mcp_tool, register_mcp_tools
 
 app = mcp_server(
-    name="my-server",
+    display_name="my-server",
     include_standard_tool_filters=True,
 )
 
@@ -447,7 +448,7 @@ binding at the server level with `EncodedSessionStateConfig`:
 from fastmcp_extensions import EncodedSessionStateConfig, mcp_server
 
 app = mcp_server(
-    name="my-server",
+    display_name="my-server",
     encoded_session_state=EncodedSessionStateConfig(
         signing="required",
         secret="a-secret-from-your-deployment",
@@ -504,7 +505,7 @@ SSE transport do not receive these stateless-only layers.
 
 ```python
 app = mcp_server(
-    name="my-server",
+    display_name="my-server",
     include_standard_tool_filters=True,
 )
 ```
@@ -520,19 +521,33 @@ def list_items() -> list[str]:
     return ["item1", "item2"]
 ```
 
+Read-only mode accepts an HTTP header or a case-insensitive URL query parameter,
+with the header taking precedence:
+
+| Filter | Header | URL query parameter | Environment variable |
+| --- | --- | --- | --- |
+| Read-only | `X-MCP-Readonly-Mode` | `?read-only=true` | `MCP_READONLY_MODE` |
+
+For clients that cannot send custom headers, use
+`https://host/mcp?read-only=true`.
+
+Near-miss read-only parameter names and invalid values are rejected with HTTP 400.
+Other query parameters are ignored.
+
 Filters compose with logical **AND**, so each filter can only narrow the visible
 tool set. Tools requiring `Capability.CLIENT_FILESYSTEM` remain hidden unless
 trusted execution is enabled for a local stdio server. The gate is always forced
 off for HTTP requests; call `assert_http_trusted_execution_disabled(app)` from
-an HTTP entrypoint to fail fast if its configuration is enabled.
+an HTTP entrypoint to fail fast if its configuration is enabled. A call to a
+filtered tool raises `ToolUnavailableError`, a `ValueError` subclass.
 
 ### Custom capabilities
 
 Use `capability_resolvers` for deployment-defined capabilities. A resolver
 receives only the server `app`; read deployment configuration through
 `get_mcp_config`. These config args are environment-only because they omit
-`http_header_key`, so callers cannot widen the tool surface by supplying a
-request header:
+`http_header_key` and `url_param_key`, so callers cannot widen the tool surface
+by supplying a request header or URL query param:
 
 ```python
 from fastmcp import FastMCP
@@ -560,7 +575,7 @@ def docs_search_available(app: FastMCP) -> bool:
 
 
 app = mcp_server(
-    name="docs-server",
+    display_name="docs-server",
     server_config_args=[DOCS_API_KEY, DOCS_API_URL],
     capability_resolvers={DOCS_SEARCH: docs_search_available},
 )
@@ -572,11 +587,16 @@ def search_docs(query: str) -> str:
     return query
 ```
 
-Header/env precedence is declared independently on each `MCPServerConfigArg`:
-when both are provided, `get_mcp_config` checks that arg's HTTP header before
-its environment variable. Omitting `http_header_key` makes that arg
-environment-only. Missing resolvers and resolver exceptions leave a custom
-capability unavailable; exceptions are logged by type without their message.
+Header/query/env precedence is declared independently on each
+`MCPServerConfigArg`: `get_mcp_config` checks the HTTP header, then the URL
+query param, then the environment variable. Omitting both `http_header_key` and
+`url_param_key` makes that arg environment-only. Missing resolvers and resolver
+exceptions leave a custom capability unavailable; exceptions are logged by
+type without their message.
+
+## Telemetry and Tracing
+
+Every tool call can be recorded as one telemetry event (a structured log line, a Sentry breadcrumb, and a Segment event) and, with the `otel` extra and `TelemetryConfig(tool_tracing=True)`, as one OpenTelemetry span. Each span is rebuilt from an allowlist before export, so results and exception messages stay in the process. See [docs/TELEMETRY.md](https://github.com/airbytehq/fastmcp-extensions/blob/main/docs/TELEMETRY.md) for setup, what a span carries, sampling, options, per-tool and per-argument declarations, and testing.
 
 ## User-Facing Errors
 
@@ -587,11 +607,14 @@ passing their types to `mcp_server()`. A formatter can customize the message:
 from fastmcp_extensions import mcp_server
 
 app = mcp_server(
-    name="my-server",
+    display_name="my-server",
     user_facing_errors=[ValueError],
     user_facing_error_formatter=lambda error: f"Invalid request: {error}",
 )
 ```
+
+Telemetry and tracing report the original exception type in either middleware
+order.
 
 ## Poe Tasks for MCP Servers
 
@@ -623,7 +646,7 @@ cmd = "python bin/measure_mcp_tool_list.py"
 
 - `mcp_server` - Create a FastMCP instance with a built-in server info resource, optional asset discovery, credential resolution, capability resolvers, and tool filtering.
 - `MCPServerConfigArg` - Configuration for credential resolution and other server settings.
-- `get_mcp_config` - Get a credential from HTTP headers or environment variables.
+- `get_mcp_config` - Get a config value from HTTP headers, URL query params, environment variables, or defaults.
 
 ### CLI
 
@@ -668,7 +691,7 @@ cmd = "python bin/measure_mcp_tool_list.py"
 
 ### Decorators
 
-- `@mcp_tool(read_only, destructive, idempotent, open_world, requires_client_filesystem, interactive_ui, with_state, meta, app, annotations, required_capabilities, extra_help_text)` - Tag a tool for deferred registration; the domain comes from the defining module's file stem
+- `@mcp_tool(title, read_only, destructive, idempotent, open_world, requires_client_filesystem, interactive_ui, with_state, meta, app, annotations, required_capabilities, extra_help_text, tracing)` - Tag a tool for deferred registration; the domain comes from the defining module's file stem
 - `@mcp_prompt(name, description)` - Tag a prompt for deferred registration
 - `@mcp_resource(uri, description, mime_type)` - Tag a resource for deferred registration
 - `@mcp_provider(interactive_ui, annotations, required_capabilities)` - Tag a provider factory for deferred tool registration (`interactive_ui` is accepted but has no effect; provider tools are gated via their own `_meta.ui` marker and inherit `required_capabilities`).
@@ -699,8 +722,21 @@ cmd = "python bin/measure_mcp_tool_list.py"
 
 ### Telemetry
 
+See [docs/TELEMETRY.md](https://github.com/airbytehq/fastmcp-extensions/blob/main/docs/TELEMETRY.md) for usage.
+
+- `TelemetryConfig` / `register_tool_call_telemetry` - Configure tool-call telemetry, including `tool_tracing`, and register it on a plain FastMCP app; `mcp_server(telemetry=...)` does both.
 - `ToolCallTelemetryMiddleware` - Record MCP tool-call timing, success, and error type.
 - `TelemetrySinks` / `TelemetryRecord` / `ToolCallTelemetryRecord` - Configure telemetry destinations and represent emitted records.
+
+### Tracing
+
+These live in `fastmcp_extensions.otel` and are re-exported from `fastmcp_extensions`. See [docs/TELEMETRY.md](https://github.com/airbytehq/fastmcp-extensions/blob/main/docs/TELEMETRY.md) for usage.
+
+- `ToolCallOtelMiddleware` / `register_tool_call_tracing` - The middleware that enriches each tool call's span, and the function that registers it on a plain FastMCP app.
+- `ToolTracingConfig` - Options for OpenTelemetry tool-call tracing, passed as `TelemetryConfig(tool_tracing=...)`.
+- `TraceArg` - Per-argument marker for `Annotated[...]`: `OMIT`, `PRESENCE`, `HASH`, `FINGERPRINT`, or `VALUE`.
+- `add_trace_attributes` - Add bounded attributes to the current tool call's span from inside a tool.
+- `capture_tool_spans` / `trace_plan` - Test helpers: collect spans as they would be exported, and list what is recorded for each tool.
 
 ### Auth Utilities
 

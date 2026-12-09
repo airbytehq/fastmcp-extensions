@@ -2,6 +2,7 @@
 """Unit tests for the fastmcp_extensions module."""
 
 import warnings
+from typing import Any, cast
 
 import pytest
 from fastmcp import FastMCP
@@ -76,7 +77,7 @@ def test_mcp_tool_decorator() -> None:
     """Test that mcp_tool decorator registers tools with auto-inferred mcp_module."""
     _clear_registrations()
 
-    @mcp_tool(read_only=True)
+    @mcp_tool(read_only=True, extra_help_text="Additional help.")
     def my_test_tool() -> str:
         """A test tool."""
         return "test"
@@ -84,6 +85,7 @@ def test_mcp_tool_decorator() -> None:
     assert len(_REGISTERED_TOOLS) == 1
     func, annotations = _REGISTERED_TOOLS[0]
     assert func.__name__ == "my_test_tool"
+    assert func.__doc__ == "A test tool.\n\nAdditional help."
     # mcp_module is auto-inferred from module name (test_fastmcp_extensions)
     assert annotations["mcp_module"] == "test_fastmcp_extensions"
     assert annotations[READ_ONLY_HINT] is True
@@ -301,6 +303,134 @@ async def test_register_mcp_tools_exclude_args_hides_param_and_injects_default()
     _clear_registrations()
 
 
+@pytest.mark.asyncio
+@pytest.mark.unit
+async def test_callable_extra_help_text_is_resolved_per_registration() -> None:
+    """Call a tool's help-text factory separately for each app registration."""
+    _clear_registrations()
+    feature_enabled = True
+    resolution_count = 0
+
+    def resolve_help_text() -> str | None:
+        nonlocal resolution_count
+        resolution_count += 1
+        return "Feature-specific help" if feature_enabled else None
+
+    @mcp_tool(extra_help_text=resolve_help_text)
+    def callable_help_tool() -> str:
+        """Base description."""
+        return "ok"
+
+    original_doc = callable_help_tool.__doc__
+    assert original_doc == "Base description."
+    assert resolution_count == 0
+
+    app_a = FastMCP("help-enabled")
+    register_mcp_tools(app_a)
+    assert resolution_count == 1
+    tool_a = await app_a.get_tool("callable_help_tool")
+    assert tool_a is not None
+    assert "Feature-specific help" in (tool_a.description or "")
+    assert callable_help_tool.__doc__ == original_doc
+
+    feature_enabled = False
+    app_b = FastMCP("help-disabled")
+    register_mcp_tools(app_b)
+    assert resolution_count == 2
+    tool_b = await app_b.get_tool("callable_help_tool")
+    assert tool_b is not None
+    assert tool_b.description == original_doc
+    assert callable_help_tool.__doc__ == original_doc
+
+    _clear_registrations()
+
+
+@pytest.mark.parametrize(
+    "help_text",
+    [pytest.param(None, id="none"), pytest.param("", id="empty")],
+)
+@pytest.mark.asyncio
+@pytest.mark.unit
+async def test_callable_extra_help_text_omits_empty_results(
+    help_text: str | None,
+) -> None:
+    """A callable with no text leaves the tool description unchanged."""
+    _clear_registrations()
+
+    @mcp_tool(extra_help_text=lambda: help_text)
+    def empty_help_tool() -> str:
+        """Plain description."""
+        return "ok"
+
+    app = FastMCP("empty-help")
+    register_mcp_tools(app)
+    tool = await app.get_tool("empty_help_tool")
+    assert tool is not None
+    assert tool.description == "Plain description."
+
+    _clear_registrations()
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+async def test_async_tool_with_callable_extra_help_text() -> None:
+    """A sync wrapper preserves async invocation and the resolved description."""
+    _clear_registrations()
+
+    @mcp_tool(extra_help_text=lambda: "Async extra help")
+    async def async_help_tool() -> str:
+        """Async description."""
+        return "async result"
+
+    original_doc = async_help_tool.__doc__
+    app = FastMCP("async-help")
+    register_mcp_tools(app)
+    tool = await app.get_tool("async_help_tool")
+    assert tool is not None
+    assert tool.description == "Async description.\n\nAsync extra help"
+    result = await tool.run({})
+    assert result.structured_content == {"result": "async result"}
+    assert async_help_tool.__doc__ == original_doc
+
+    _clear_registrations()
+
+
+@pytest.mark.unit
+def test_mcp_tool_rejects_invalid_extra_help_text() -> None:
+    """Only strings, zero-argument callables, and None are accepted."""
+    with pytest.raises(
+        TypeError,
+        match="extra_help_text must be a str or a zero-arg callable",
+    ):
+        mcp_tool(extra_help_text=cast(Any, 123))
+
+
+@pytest.mark.unit
+def test_mcp_tool_rejects_required_args_in_extra_help_callable() -> None:
+    """A help-text callable must be invokable without arguments."""
+    with pytest.raises(
+        TypeError,
+        match="extra_help_text must be a str or a zero-arg callable",
+    ):
+
+        @mcp_tool(extra_help_text=cast(Any, lambda x: "t"))
+        def required_arg_help_tool() -> str:
+            return "ok"
+
+
+@pytest.mark.unit
+def test_mcp_tool_accepts_defaulted_args_in_extra_help_callable() -> None:
+    """A help-text callable with only defaulted parameters can be invoked with no args."""
+    _clear_registrations()
+
+    @mcp_tool(extra_help_text=cast(Any, lambda x=1: "t"))
+    def defaulted_arg_help_tool() -> str:
+        return "ok"
+
+    assert _REGISTERED_TOOLS[-1][0] is defaulted_arg_help_tool
+    _clear_registrations()
+
+
 @pytest.mark.unit
 def test_register_mcp_tools_exclude_args_requires_default() -> None:
     """Excluding a parameter without a default raises a clear ValueError."""
@@ -358,6 +488,120 @@ async def test_register_mcp_tools_routes_annotations_and_meta() -> None:
     )
     assert get_annotation(tool, "readOnlyHint") is True
     assert get_annotation(tool, "missing", default=False) is False
+
+    _clear_registrations()
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+async def test_mcp_tool_title_is_registered_and_mirrored_to_annotations() -> None:
+    """The title is present in both the MCP tool and legacy annotations."""
+    _clear_registrations()
+
+    @mcp_tool(title="Do a thing", read_only=True, idempotent=True)
+    def titled_tool() -> str:
+        return "ok"
+
+    app = FastMCP("test")
+    register_mcp_tools(app, mcp_module="test_fastmcp_extensions")
+
+    tool = await app.get_tool("titled_tool")
+    assert tool is not None
+    assert tool.title == "Do a thing"
+    assert tool.annotations is not None
+    assert tool.annotations.title == "Do a thing"
+    assert tool.annotations.read_only_hint is True
+    assert tool.annotations.destructive_hint is False
+    assert tool.annotations.idempotent_hint is True
+    assert tool.annotations.open_world_hint is False
+    dumped = tool.to_mcp_tool().model_dump(by_alias=True, exclude_none=True)
+    assert dumped["title"] == "Do a thing"
+
+    _clear_registrations()
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+async def test_mcp_tool_without_title_uses_default_title() -> None:
+    """A title is derived from the function name when no title is provided."""
+    _clear_registrations()
+
+    @mcp_tool()
+    def untitled_tool() -> str:
+        return "ok"
+
+    app = FastMCP("test")
+    register_mcp_tools(app, mcp_module="test_fastmcp_extensions")
+
+    tool = await app.get_tool("untitled_tool")
+    assert tool is not None
+    assert tool.title == "Untitled tool"
+    assert tool.annotations is not None
+    assert tool.annotations.title == "Untitled tool"
+
+    _clear_registrations()
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+async def test_mcp_tool_default_title_is_sent_in_wire_json() -> None:
+    """The name-derived title is included in the MCP tool JSON."""
+    _clear_registrations()
+
+    @mcp_tool()
+    def list_saved_recipes() -> str:
+        return "ok"
+
+    app = FastMCP("test")
+    register_mcp_tools(app, mcp_module="test_fastmcp_extensions")
+
+    tool = await app.get_tool("list_saved_recipes")
+    assert tool is not None
+    assert tool.title == "List saved recipes"
+    assert tool.annotations is not None
+    assert tool.annotations.title == "List saved recipes"
+    dumped = tool.to_mcp_tool().model_dump(by_alias=True, exclude_none=True)
+    assert dumped["title"] == "List saved recipes"
+
+    _clear_registrations()
+
+
+@pytest.mark.unit
+def test_mcp_tool_title_validation() -> None:
+    """Titles must be non-empty and agree with any annotation override."""
+    _clear_registrations()
+
+    with pytest.raises(ValueError, match="mcp_tool: title must be a non-empty string"):
+        mcp_tool(title="   ")
+
+    with pytest.raises(ValueError, match=r"title 'A'.*title 'B'"):
+        mcp_tool(title="A", annotations={"title": "B"})
+
+    @mcp_tool(title="A", annotations={"title": "A"})
+    def matching_title_tool() -> str:
+        return "ok"
+
+    _clear_registrations()
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+async def test_mcp_tool_annotation_title_sets_top_level_title() -> None:
+    """An annotation-only title also populates the top-level tool title."""
+    _clear_registrations()
+
+    @mcp_tool(annotations={"title": "Annotation title"})
+    def annotation_title_tool() -> str:
+        return "ok"
+
+    app = FastMCP("test")
+    register_mcp_tools(app, mcp_module="test_fastmcp_extensions")
+
+    tool = await app.get_tool("annotation_title_tool")
+    assert tool is not None
+    assert tool.title == "Annotation title"
+    assert tool.annotations is not None
+    assert tool.annotations.title == "Annotation title"
 
     _clear_registrations()
 

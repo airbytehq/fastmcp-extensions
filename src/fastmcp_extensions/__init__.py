@@ -10,9 +10,11 @@ with FastMCP 2.0, including:
 - Tool list measurement utilities
 - Prompt text retrieval helpers
 - Telemetry middleware for MCP tool call instrumentation
+- OpenTelemetry tracing for MCP tool calls (requires `[otel]` extra)
 - Reusable CLI scaffolding with built-in telemetry (requires `[cli]` extra)
 """
 
+from fastmcp_extensions._middleware import CapabilityShapingMiddleware
 from fastmcp_extensions._telemetry import (
     DEFAULT_SEGMENT_USER_ID,
     TelemetryConfig,
@@ -59,7 +61,11 @@ from fastmcp_extensions.decorators import (
     mcp_resource,
     mcp_tool,
 )
-from fastmcp_extensions.http_server import DEFAULT_UVICORN_CONFIG, run_mcp_http_server
+from fastmcp_extensions.http_server import (
+    DEFAULT_UVICORN_CONFIG,
+    RejectInvalidUrlParamsMiddleware,
+    run_mcp_http_server,
+)
 from fastmcp_extensions.key_normalization import (
     DEFAULT_HASH_ALGORITHM,
     DEFAULT_KEY_PREFIX,
@@ -78,6 +84,14 @@ from fastmcp_extensions.logging_redaction import (
     install_authorization_redaction,
     redact_authorization,
 )
+from fastmcp_extensions.otel import (
+    ToolCallOtelMiddleware,
+    ToolTracingConfig,
+    TraceArg,
+    add_trace_attributes,
+    capture_tool_spans,
+    trace_plan,
+)
 from fastmcp_extensions.registration import (
     PromptDef,
     ResourceDef,
@@ -90,6 +104,8 @@ from fastmcp_extensions.server_config import (
     MCPServerConfig,
     MCPServerConfigArg,
     get_mcp_config,
+    near_miss_url_param_error,
+    validate_url_query_params,
 )
 from fastmcp_extensions.session_state import (
     DEFAULT_STATE_SECRET_ENV_VAR,
@@ -102,7 +118,10 @@ from fastmcp_extensions.session_state import (
     encode_session_state,
 )
 from fastmcp_extensions.tool_filters import (
+    URL_PARAM_READONLY_MODE,
+    URL_PARAM_READONLY_MODE_DISALLOWED_KEYS,
     ToolFilterFn,
+    ToolUnavailableError,
     assert_http_trusted_execution_disabled,
     capability_filter,
     extension_tool_filter,
@@ -113,6 +132,7 @@ from fastmcp_extensions.tool_traits import (
     Capability,
     CapabilityResolver,
     MutationClass,
+    RequiresCapability,
     ToolTraits,
     get_tool_traits,
 )
@@ -130,9 +150,12 @@ __all__ = [
     "DEFAULT_STATE_TTL",
     "DEFAULT_UVICORN_CONFIG",
     "REDACTION_PLACEHOLDER",
+    "URL_PARAM_READONLY_MODE",
+    "URL_PARAM_READONLY_MODE_DISALLOWED_KEYS",
     "AuthorizationRedactionFilter",
     "Capability",
     "CapabilityResolver",
+    "CapabilityShapingMiddleware",
     "CapabilityTokenMiddleware",
     "ClientAllowlistJWTVerifier",
     "ClientCredentials",
@@ -152,22 +175,30 @@ __all__ = [
     "OIDCAuthConfig",
     "PromptDef",
     "RejectEventStreamGetMiddleware",
+    "RejectInvalidUrlParamsMiddleware",
+    "RequiresCapability",
     "ResourceDef",
     "SessionToken",
     "TelemetryConfig",
     "TelemetryRecord",
     "TelemetrySinks",
+    "ToolCallOtelMiddleware",
     "ToolCallTelemetryMiddleware",
     "ToolCallTelemetryRecord",
     "ToolFilterFn",
     "ToolStateBase",
+    "ToolTracingConfig",
     "ToolTraits",
+    "ToolUnavailableError",
+    "TraceArg",
     "UserFacingErrorFormatter",
     "UserFacingErrorMiddleware",
+    "add_trace_attributes",
     "assert_http_trusted_execution_disabled",
     "build_client_credentials_post_kwargs",
     "build_mcp_auth",
     "capability_filter",
+    "capture_tool_spans",
     "client_declared_extensions_from_headers",
     "client_supports_extension",
     "decode_capability_token",
@@ -189,6 +220,7 @@ __all__ = [
     "mcp_server",
     "mcp_tool",
     "minted_session_token",
+    "near_miss_url_param_error",
     "redact_authorization",
     "register_landing_page",
     "register_mcp_prompts",
@@ -199,5 +231,7 @@ __all__ = [
     "run_mcp_http_server",
     "session_token_from_headers",
     "tool_telemetry_properties",
+    "trace_plan",
+    "validate_url_query_params",
     "wrap_client_credentials",
 ]

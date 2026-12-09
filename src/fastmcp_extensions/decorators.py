@@ -14,7 +14,7 @@ from collections.abc import Callable, Iterable, Mapping
 from datetime import timedelta
 from functools import wraps
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated, Any, TypeVar, cast, get_type_hints
+from typing import TYPE_CHECKING, Annotated, Any, Literal, TypeVar, cast, get_type_hints
 
 from fastmcp.server.providers import Provider
 from pydantic import Field, create_model
@@ -26,8 +26,12 @@ from fastmcp_extensions.annotations import (
     OPEN_WORLD_HINT,
     READ_ONLY_HINT,
     TOOL_APP_KEY,
+    TOOL_EXTRA_HELP_KEY,
     TOOL_META_KEY,
     TOOL_REQUIRES_KEY,
+    TOOL_TITLE_KEY,
+    TOOL_TRACING_KEY,
+    TOOL_UI_OPTIONAL_KEY,
     WITH_STATE_ANNOTATION,
     _canonical_annotation_key,
     standard_annotation_field_names,
@@ -124,18 +128,20 @@ def _normalize_mcp_module(mcp_module: str) -> str:
 
 def mcp_tool(
     *,
+    title: str | None = None,
     read_only: bool = False,
     destructive: bool = False,
     idempotent: bool = False,
     open_world: bool = False,
     requires_client_filesystem: bool = False,
-    interactive_ui: bool = False,
+    interactive_ui: bool | Literal["optional"] = False,
     with_state: type[ToolStateBase] | None = None,
     meta: Mapping[str, object] | None = None,
     app: AppConfig | None = None,
     annotations: Mapping[str, object] | None = None,
     required_capabilities: Iterable[Capability | str] | None = None,
-    extra_help_text: str | None = None,
+    extra_help_text: str | Callable[[], str | None] | None = None,
+    tracing: bool | Callable[[Mapping[str, object]], Mapping[str, object]] = True,
 ) -> Callable[[F], F]:
     """Decorator to tag an MCP tool function with annotations for deferred registration.
 
@@ -146,6 +152,12 @@ def mcp_tool(
     the tool is defined (e.g., tools in "github.py" get mcp_module "github").
 
     Args:
+        title: Optional human-readable display name. If omitted, it is derived
+            from the tool name in sentence case (e.g. `rename_connection`
+            becomes `Rename connection`). Pass a title when the derived name
+            reads poorly, such as for acronyms or proper nouns. The resolved
+            title is set as the MCP tool's top-level `title` and mirrored into
+            `annotations.title` for clients that predate top-level titles.
         read_only: If True, tool only reads without making changes (default: False)
         destructive: If True, tool modifies/deletes existing data (default: False)
         idempotent: If True, repeated calls have same effect (default: False)
@@ -153,8 +165,14 @@ def mcp_tool(
         requires_client_filesystem: If True, tool requires the client to have a
             local filesystem available (default: False)
         interactive_ui: If True, tool requires MCP Apps UI rendering support.
-            Requires `app=` so the tool is linked to a UI resource via the
-            standard `_meta.ui` marker (default: False)
+            If "optional", keep the tool visible to clients without UI and omit
+            its `_meta.ui` marker for those clients. Requires `app=` in either
+            case so the tool is linked to a UI resource. For "optional", the tool
+            body should check `client_supports_extension(UI_EXTENSION_ID)` and
+            omit `structured_content` when it is False. This is a
+            rendering-capability gate, not a privilege boundary (default: False).
+            Use `RequiresCapability` in an `Annotated` parameter to gate an
+            individual argument on a capability.
         with_state: Optional `ToolStateBase` subclass for explicit state carried
             between calls.
         meta: Optional extra keys merged into the tool's wire `meta` field.
@@ -166,22 +184,42 @@ def mcp_tool(
         required_capabilities: Optional iterable of built-in `Capability`
             values or deployment-defined capability IDs the client must
             satisfy for the tool to be visible. The
-            `requires_client_filesystem` and `app=`/`interactive_ui` sugar
-            add `Capability.CLIENT_FILESYSTEM` / `Capability.UI` respectively.
-        extra_help_text: Optional text to append to the function's docstring
-            with a newline delimiter
+            `requires_client_filesystem`, `app=` (unless
+            `interactive_ui="optional"`), and `interactive_ui=True` sugar add
+            `Capability.CLIENT_FILESYSTEM` / `Capability.UI` respectively.
+        extra_help_text: Optional text to append to the function's docstring,
+            or a zero-argument callable resolved once per `register_mcp_tools`
+            call. A callable returning `None` or an empty string appends nothing.
+        tracing: Tool-call tracing for this tool, when the server enables it.
+            False opts the tool out. A callable receives the call's arguments
+            and returns extra span attributes. It applies on the app the
+            tool is registered on, not on a server that app is mounted into
+            (default: True)
 
     Returns:
         Decorator function that tags the tool with annotations
 
     Example:
-        @mcp_tool(read_only=True, idempotent=True)
+        @mcp_tool(title="List connectors in repo", read_only=True, idempotent=True)
         def list_connectors_in_repo():
             ...
     """
     mcp_module_str = _get_caller_file_stem()
+    if title is not None and not title.strip():
+        raise ValueError("mcp_tool: title must be a non-empty string")
     if annotations:
         _validate_annotation_keys(annotations, "mcp_tool")  # canonicalized below
+
+    canonical_annotations = {
+        _canonical_annotation_key(k): v for k, v in (annotations or {}).items()
+    }
+    if title is not None and "title" in canonical_annotations:
+        annotation_title = canonical_annotations["title"]
+        if annotation_title != title:
+            raise ValueError(
+                f"mcp_tool: title {title!r} conflicts with "
+                f"annotations title {annotation_title!r}"
+            )
 
     annotations_dict: dict[str, Any] = {
         ANNOTATION_MCP_MODULE: mcp_module_str,
@@ -190,22 +228,31 @@ def mcp_tool(
         IDEMPOTENT_HINT: idempotent,
         OPEN_WORLD_HINT: open_world,
     }
-    annotations_dict.update(
-        {_canonical_annotation_key(k): v for k, v in (annotations or {}).items()}
-    )
+    annotations_dict.update(canonical_annotations)
+    if title is not None:
+        annotations_dict[TOOL_TITLE_KEY] = title
+        annotations_dict["title"] = title
     annotations = annotations_dict
-    if interactive_ui and app is None:
+    if isinstance(interactive_ui, str) and interactive_ui != "optional":
         raise ValueError(
-            "interactive_ui=True requires app=AppConfig(...) so the tool is "
+            f"interactive_ui must be a bool or 'optional', got {interactive_ui!r}"
+        )
+    ui_optional = interactive_ui == "optional"
+    if interactive_ui and app is None:
+        option_value = "'optional'" if ui_optional else "True"
+        raise ValueError(
+            f"interactive_ui={option_value} requires app=AppConfig(...) so the tool is "
             "linked to a UI resource via _meta.ui"
         )
     capabilities = set(required_capabilities or ())
     if requires_client_filesystem:
         capabilities.add(Capability.CLIENT_FILESYSTEM)
-    if app is not None or interactive_ui:
+    if (app is not None and not ui_optional) or interactive_ui is True:
         capabilities.add(Capability.UI)
     if capabilities:
         annotations[TOOL_REQUIRES_KEY] = frozenset(capabilities)
+    if ui_optional:
+        annotations[TOOL_UI_OPTIONAL_KEY] = True
     if meta:
         annotations[TOOL_META_KEY] = dict(meta)
     if app is not None:
@@ -214,9 +261,28 @@ def mcp_tool(
         if not issubclass(with_state, ToolStateBase):
             raise TypeError("with_state must be a ToolStateBase subclass")
         annotations[WITH_STATE_ANNOTATION] = with_state
+    if tracing is not True:
+        if tracing is not False and not callable(tracing):
+            raise TypeError("tracing must be a bool or a callable")
+        annotations[TOOL_TRACING_KEY] = tracing
+    if extra_help_text is not None and not isinstance(extra_help_text, str):
+        if not callable(extra_help_text):
+            raise TypeError("extra_help_text must be a str or a zero-arg callable")
+        try:
+            extra_help_signature = inspect.signature(extra_help_text)
+        except (ValueError, TypeError):
+            pass
+        else:
+            try:
+                extra_help_signature.bind()
+            except TypeError as exc:
+                raise TypeError(
+                    "extra_help_text must be a str or a zero-arg callable"
+                ) from exc
+        annotations[TOOL_EXTRA_HELP_KEY] = extra_help_text
 
     def decorator(func: F) -> F:
-        if extra_help_text:
+        if isinstance(extra_help_text, str) and extra_help_text:
             func.__doc__ = ((func.__doc__ or "") + "\n\n" + extra_help_text).rstrip()
 
         _REGISTERED_TOOLS.append((func, annotations))
