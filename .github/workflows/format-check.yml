@@ -6,16 +6,19 @@ on:
       - main
   pull_request: {}
 
+permissions:
+  contents: read
+
 jobs:
   ruff-format-check:
     name: Ruff Format Check
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
-        uses: actions/checkout@v7
+        uses: actions/checkout@v7.0.1
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v7
+        uses: astral-sh/setup-uv@v7.6.0
         with:
           version: "latest"
           python-version: "3.10"
