@@ -21,7 +21,6 @@ workflows:
         - 'peter-evans/create-or-update-comment@v5.0.0'
     '.github/workflows/prerelease-command.yml':
         - 'actions/checkout@v7.0.1'
-        - 'actions/create-github-app-token@v3.4.0'
         - 'peter-evans/create-or-update-comment@v5.0.0'
         - 'the-actions-org/workflow-dispatch@v4.0.0'
     '.github/workflows/publish.yml':
@@ -42,13 +41,11 @@ workflows:
         - 'actions/checkout@v6.1.0'
     '.github/workflows/release-drafter.yml':
         - 'actions/checkout@v7.0.1'
-        - 'actions/create-github-app-token@v3.4.0'
         - 'airbytehq/semantic-pr-release-drafter@v2.3.4'
         - 'astral-sh/setup-uv@v7.6.0'
     '.github/workflows/semantic-pr-check.yml':
         - 'amannn/action-semantic-pull-request@v6.1.4'
     '.github/workflows/slash-command-dispatch.yml':
-        - 'actions/create-github-app-token@v3.4.0'
         - 'peter-evans/create-or-update-comment@v5.0.0'
         - 'peter-evans/slash-command-dispatch@v5.0.2'
     '.github/workflows/tk-todo-check.yml':
@@ -73,11 +70,6 @@ dependencies:
         commit: 'sha1-45bfe0192ca1faeb007ade9deae92b16b8254a0d'
         owner_id: 44036562
         repo_id: 513659658
-    'actions/create-github-app-token@v3.4.0':
-        ref: 'v3.4.0'
-        commit: 'sha1-f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc'
-        owner_id: 44036562
-        repo_id: 642580244
     'actions/deploy-pages@v5.0.1':
         ref: 'v5.0.1'
         commit: 'sha1-368f82528645a54fb793d4d04e342629a3f51346'

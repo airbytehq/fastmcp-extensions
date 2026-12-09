@@ -71,19 +71,12 @@ jobs:
           PRERELEASE_VERSION="${BASE_VERSION}.dev${PR_NUMBER}${GITHUB_RUN_ID}"
           echo "version=$PRERELEASE_VERSION" | tee -a "$GITHUB_OUTPUT"
 
-      - name: Authenticate as GitHub App
-        uses: actions/create-github-app-token@v3.4.0
-        id: get-app-token
-        with:
-          app-id: ${{ secrets.OCTAVIA_BOT_APP_ID }}
-          private-key: ${{ secrets.OCTAVIA_BOT_PRIVATE_KEY }}
-
       - name: Trigger publish workflow
         id: trigger-publish
         uses: the-actions-org/workflow-dispatch@v4.0.0
         with:
           workflow: publish.yml
-          token: ${{ steps.get-app-token.outputs.token }}
+          token: ${{ github.token }}
           # Run publish.yml from main so the OIDC attestation matches the
           # PyPI trusted publisher config; build the PR head via git_ref.
           ref: main
