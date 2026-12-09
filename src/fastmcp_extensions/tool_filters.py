@@ -252,7 +252,7 @@ NO_DESTRUCTIVE_TOOLS_CONFIG_ARG = MCPServerConfigArg(
 
 When set to "1" or "true", tools with destructiveHint=True annotation will be hidden.
 Can be set via the X-MCP-No-Destructive-Tools header or the
-MCP_NO_DESTRUCTIVE_TOOLS env var.
+MCP_NO_DESTRUCTIVE_TOOLS env var. Either can enable the restriction.
 """
 
 EXCLUDE_MODULES_CONFIG_ARG = MCPServerConfigArg(
@@ -266,7 +266,8 @@ EXCLUDE_MODULES_CONFIG_ARG = MCPServerConfigArg(
 
 Comma-separated list of module names to exclude. Tools from these modules will be hidden.
 Can be set via the X-MCP-Exclude-Modules header or the MCP_EXCLUDE_MODULES env var.
-Mutually exclusive with include_modules.
+Exclusions from both sources apply. Mutually exclusive with include_modules
+within the same source.
 """
 
 INCLUDE_MODULES_CONFIG_ARG = MCPServerConfigArg(
@@ -280,7 +281,8 @@ INCLUDE_MODULES_CONFIG_ARG = MCPServerConfigArg(
 
 Comma-separated list of module names to include. Only tools from these modules will be visible.
 Can be set via the X-MCP-Include-Modules header or the MCP_INCLUDE_MODULES env var.
-Mutually exclusive with exclude_modules.
+When both sources specify a list, only modules in both lists are included.
+Mutually exclusive with exclude_modules within the same source.
 """
 
 EXCLUDE_TOOLS_CONFIG_ARG = MCPServerConfigArg(
@@ -294,6 +296,7 @@ EXCLUDE_TOOLS_CONFIG_ARG = MCPServerConfigArg(
 
 Comma-separated list of tool names to exclude. These tools will be hidden.
 Can be set via the X-MCP-Exclude-Tools header or the MCP_EXCLUDE_TOOLS env var.
+Exclusions from both sources apply.
 """
 
 NO_CLIENT_FILESYSTEM_CONFIG_ARG = MCPServerConfigArg(
@@ -492,6 +495,11 @@ def interactive_ui_filter(tool: Tool, _app: FastMCP) -> bool:
 # =============================================================================
 
 
+def _get_filter_config_layers(app: FastMCP, name: str) -> tuple[str, str]:
+    config: MCPServerConfig = app.x_mcp_server_config  # ty: ignore[unresolved-attribute]  # FastMCP does not declare extension configuration attributes.
+    return config._get_config_layers(name)
+
+
 def readonly_mode_filter(tool: Tool, app: FastMCP) -> bool:
     """Filter tools based on readonly_mode config.
 
@@ -526,8 +534,8 @@ def readonly_mode_filter(tool: Tool, app: FastMCP) -> bool:
 def no_destructive_tools_filter(tool: Tool, app: FastMCP) -> bool:
     """Filter tools based on no_destructive_tools config.
 
-    When no_destructive_tools is "1" or "true", hide tools with destructiveHint=True.
-    When no_destructive_tools is "0" (default), show all tools.
+    Hide tools with destructiveHint=True if the operator or caller sets
+    no_destructive_tools to "1" or "true".
 
     Args:
         tool: The tool to check.
@@ -536,8 +544,8 @@ def no_destructive_tools_filter(tool: Tool, app: FastMCP) -> bool:
     Returns:
         True if the tool should be visible, False to hide it.
     """
-    config_value = get_mcp_config(app, CONFIG_NO_DESTRUCTIVE_TOOLS).lower()
-    if config_value in ("1", "true"):
+    values = _get_filter_config_layers(app, CONFIG_NO_DESTRUCTIVE_TOOLS)
+    if any(value.lower() in ("1", "true") for value in values):
         return not bool(get_annotation(tool, ANNOTATION_DESTRUCTIVE_HINT, False))
     return True
 
@@ -545,9 +553,8 @@ def no_destructive_tools_filter(tool: Tool, app: FastMCP) -> bool:
 def module_filter(tool: Tool, app: FastMCP) -> bool:
     """Filter tools based on exclude_modules and include_modules config.
 
-    When exclude_modules is set, hide tools from those modules.
-    When include_modules is set, only show tools from those modules.
-    If both are set, raises ValueError (mutually exclusive).
+    Apply the operator and caller restrictions independently: a tool's module
+    must be in every configured include list and not in any exclude list.
 
     Args:
         tool: The tool to check.
@@ -557,36 +564,34 @@ def module_filter(tool: Tool, app: FastMCP) -> bool:
         True if the tool should be visible, False to hide it.
 
     Raises:
-        ValueError: If both exclude_modules and include_modules are set.
+        ValueError: If one source sets both exclude_modules and include_modules.
     """
-    exclude_modules = _parse_csv_config(get_mcp_config(app, CONFIG_EXCLUDE_MODULES))
-    include_modules = _parse_csv_config(get_mcp_config(app, CONFIG_INCLUDE_MODULES))
-
-    if exclude_modules and include_modules:
-        raise ValueError(
-            "Incompatible module filter configuration: both `exclude_modules` and "
-            "`include_modules` are set, but they are mutually exclusive. "
-            "Remediation: configure only one of them (clear the other) and restart "
-            "the server."
-        )
+    exclude_values = _get_filter_config_layers(app, CONFIG_EXCLUDE_MODULES)
+    include_values = _get_filter_config_layers(app, CONFIG_INCLUDE_MODULES)
+    restrictions = [
+        (_parse_csv_config(exclude), _parse_csv_config(include))
+        for exclude, include in zip(exclude_values, include_values, strict=True)
+    ]
+    for exclude_modules, include_modules in restrictions:
+        if exclude_modules and include_modules:
+            raise ValueError(
+                "`exclude_modules` and `include_modules` are mutually exclusive "
+                "within the same source. Remove one from the server configuration "
+                "or request headers, whichever sets both."
+            )
 
     tool_module = get_tool_traits(app, tool.name).mcp_module
-
-    if exclude_modules:
-        # Hide tools from excluded modules
-        return not (tool_module and tool_module in exclude_modules)
-
-    if include_modules:
-        # Only show tools from included modules
-        return bool(tool_module and tool_module in include_modules)
-
-    return True
+    return all(
+        tool_module not in exclude_modules
+        and (not include_modules or tool_module in include_modules)
+        for exclude_modules, include_modules in restrictions
+    )
 
 
 def tool_exclusion_filter(tool: Tool, app: FastMCP) -> bool:
     """Filter tools based on exclude_tools config.
 
-    When exclude_tools is set, hide tools with those names.
+    Hide tools excluded by either the operator or the caller.
 
     Args:
         tool: The tool to check.
@@ -595,8 +600,8 @@ def tool_exclusion_filter(tool: Tool, app: FastMCP) -> bool:
     Returns:
         True if the tool should be visible, False to hide it.
     """
-    exclude_tools = _parse_csv_config(get_mcp_config(app, CONFIG_EXCLUDE_TOOLS))
-    return not (exclude_tools and tool.name in exclude_tools)
+    values = _get_filter_config_layers(app, CONFIG_EXCLUDE_TOOLS)
+    return all(tool.name not in _parse_csv_config(value) for value in values)
 
 
 def no_client_filesystem_filter(tool: Tool, app: FastMCP) -> bool:

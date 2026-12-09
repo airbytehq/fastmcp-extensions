@@ -680,6 +680,128 @@ async def test_readonly_mode_is_server_enforced_over_http(
     assert tool_names(header_disable_response) == {"read_only_tool"}
 
 
+@pytest.mark.asyncio
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("operator", "caller", "visible"),
+    [
+        pytest.param(
+            {"MCP_EXCLUDE_TOOLS": "alpha"},
+            {"X-MCP-Exclude-Tools": " beta, "},
+            {"gamma"},
+            id="tool-exclusions-union",
+        ),
+        pytest.param(
+            {"MCP_EXCLUDE_MODULES": "alpha_module"},
+            {"X-MCP-Exclude-Modules": "beta_module"},
+            {"gamma"},
+            id="module-exclusions-union",
+        ),
+        pytest.param(
+            {"MCP_INCLUDE_MODULES": "alpha_module,beta_module"},
+            {"X-MCP-Include-Modules": "beta_module,gamma_module"},
+            {"beta"},
+            id="module-inclusions-intersect",
+        ),
+        pytest.param(
+            {"MCP_INCLUDE_MODULES": "alpha_module"},
+            {"X-MCP-Include-Modules": "beta_module"},
+            set(),
+            id="disjoint-module-inclusions-deny-all",
+        ),
+        pytest.param(
+            {"MCP_INCLUDE_MODULES": "alpha_module"},
+            {"X-MCP-Include-Modules": " , "},
+            {"alpha"},
+            id="empty-caller-include-cannot-clear-operator-include",
+        ),
+        pytest.param(
+            {"MCP_INCLUDE_MODULES": "alpha_module,beta_module"},
+            {"X-MCP-Exclude-Modules": "beta_module"},
+            {"alpha"},
+            id="caller-exclude-narrows-operator-include",
+        ),
+        pytest.param(
+            {"MCP_EXCLUDE_MODULES": "alpha_module"},
+            {"X-MCP-Include-Modules": "alpha_module,beta_module"},
+            {"beta"},
+            id="caller-include-narrows-operator-exclude",
+        ),
+        pytest.param(
+            {"MCP_NO_DESTRUCTIVE_TOOLS": "true"},
+            {"X-MCP-No-Destructive-Tools": "0"},
+            {"alpha", "beta"},
+            id="caller-cannot-disable-operator-no-destructive",
+        ),
+        pytest.param(
+            {"MCP_NO_DESTRUCTIVE_TOOLS": "0"},
+            {"X-MCP-No-Destructive-Tools": "1"},
+            {"alpha", "beta"},
+            id="caller-can-enable-no-destructive",
+        ),
+    ],
+)
+async def test_operator_tool_filters_cannot_be_widened_over_http(
+    monkeypatch: pytest.MonkeyPatch,
+    operator: dict[str, str],
+    caller: dict[str, str],
+    visible: set[str],
+) -> None:
+    """The same composed restrictions apply to discovery and direct calls."""
+    for key, value in operator.items():
+        monkeypatch.setenv(key, value)
+    app = mcp_server("test-server", include_standard_tool_filters=True, telemetry=False)
+    executions: list[str] = []
+
+    def add_tool(name: str, *, destructive: bool = False) -> None:
+        @app.tool(name=name, annotations={"destructiveHint": destructive})
+        def execute() -> str:
+            executions.append(name)
+            return name
+
+        set_tool_traits(app, name, ToolTraits(mcp_module=f"{name}_module"))
+
+    add_tool("alpha")
+    add_tool("beta")
+    add_tool("gamma", destructive=True)
+
+    http_app = app.http_app(stateless_http=True, json_response=True)
+    headers = {
+        "accept": "application/json, text/event-stream",
+        "mcp-protocol-version": "2025-06-18",
+        **caller,
+    }
+    async with http_app.router.lifespan_context(http_app), httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=http_app), base_url="http://test"
+    ) as client:
+        for name in ("alpha", "beta", "gamma"):
+            response = await client.post(
+                "/mcp",
+                headers=headers,
+                json={
+                    "jsonrpc": "2.0",
+                    "id": name,
+                    "method": "tools/call",
+                    "params": {"name": name, "arguments": {}},
+                },
+            )
+            assert response.status_code == 200
+            payload = response.json()
+            if name in visible:
+                assert not payload["result"].get("isError", False)
+            else:
+                assert "not available" in payload["error"]["message"]
+        assert set(executions) == visible
+
+        response = await client.post(
+            "/mcp",
+            headers=headers,
+            json={"jsonrpc": "2.0", "id": "list", "method": "tools/list", "params": {}},
+        )
+        assert response.status_code == 200
+        assert {tool["name"] for tool in response.json()["result"]["tools"]} == visible
+
+
 @pytest.mark.unit
 def test_mcp_server_config_arg_rejects_sensitive_url_param() -> None:
     """Sensitive config args must not be read from URL query parameters."""
