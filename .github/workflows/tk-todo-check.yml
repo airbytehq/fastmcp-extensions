@@ -19,3 +19,5 @@ jobs:
 
       - name: Check for TK-TODO markers  # IGNORE:TK
         uses: airbytehq/tk-todo-check-action@v1.0.0  # IGNORE:TK
+        with:
+          exclude-patterns: "actions.lock"
