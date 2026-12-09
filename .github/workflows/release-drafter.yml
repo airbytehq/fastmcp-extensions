@@ -6,6 +6,8 @@ on:
     branches:
       - main
 
+permissions: {}
+
 concurrency:
   group: release-drafter
   cancel-in-progress: false
@@ -19,18 +21,18 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Install uv
-        uses: astral-sh/setup-uv@v7
+        uses: astral-sh/setup-uv@v7.6.0
         with:
           version: "latest"
 
       - name: Checkout Repo
-        uses: actions/checkout@v7
+        uses: actions/checkout@v7.0.1
         with:
           fetch-depth: 0
 
       - name: Create draft release (not ready)
         id: not-ready-draft
-        uses: aaronsteers/semantic-pr-release-drafter@v2.3.4
+        uses: airbytehq/semantic-pr-release-drafter@v2.3.4
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
@@ -42,7 +44,7 @@ jobs:
         run: uv build
 
       - name: Attach assets and finalize draft
-        uses: aaronsteers/semantic-pr-release-drafter@v2.3.4
+        uses: airbytehq/semantic-pr-release-drafter@v2.3.4
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
@@ -52,22 +54,3 @@ jobs:
           attach-files: |
             dist/*.whl
             dist/*.tar.gz
-
-      - name: Authenticate as GitHub App
-        if: github.event_name == 'push'
-        id: get-app-token
-        uses: actions/create-github-app-token@v3
-        with:
-          app-id: ${{ secrets.OCTAVIA_BOT_APP_ID }}
-          private-key: ${{ secrets.OCTAVIA_BOT_PRIVATE_KEY }}
-
-      - name: Publish release
-        if: github.event_name == 'push'
-        uses: aaronsteers/semantic-pr-release-drafter@v2.3.4
-        env:
-          # App token so the published release triggers publish.yml (GITHUB_TOKEN-created events don't spawn workflow runs).
-          GITHUB_TOKEN: ${{ steps.get-app-token.outputs.token }}
-        with:
-          # Publish only after all assets are attached; manual dispatches leave the draft in place.
-          prepared-release-id: ${{ steps.not-ready-draft.outputs.id }}
-          publish: true

@@ -38,8 +38,17 @@ Keep the explanation specific to the code and do not use unexplained or
 file-wide suppressions. Ty does not honor coded mypy-style
 `# type: ignore[code]`; use `# ty: ignore[rule]` instead.
 
+## GitHub Actions
+
+Reference GitHub Actions by exact release tag. The
+`.github/workflows/actions.lock` file pins those tags to commit SHAs.
+Run `gh actions-lock` (or `gh actions-lock --no-narrow` to keep an existing ref)
+to update the lockfile, then commit the workflow and lockfile changes together.
+See GitHub's
+[workflow dependency lockfiles documentation](https://docs.github.com/en/actions/concepts/security/workflow-dependency-lockfiles).
+
 ## 🚀 Releasing
 
-This project uses [`semantic-pr-release-drafter`](https://github.com/aaronsteers/semantic-pr-release-drafter) for automated release management. Merging to `main` publishes the release automatically, which triggers the PyPI publish. Running the Release Drafter workflow manually via `workflow_dispatch` only refreshes the draft — it can then be published by hand from the [releases page](https://github.com/airbytehq/fastmcp-extensions/releases).
+The Release Drafter workflow uses [`semantic-pr-release-drafter`](https://github.com/airbytehq/semantic-pr-release-drafter) to refresh the draft release and attach package artifacts after a merge to `main` or a manual run. To publish to PyPI, publish the draft from the [releases page](https://github.com/airbytehq/fastmcp-extensions/releases).
 
-ℹ️ For more detailed instructions, please see the [Releasing Guide](https://github.com/aaronsteers/semantic-pr-release-drafter/blob/main/docs/releasing.md).
+ℹ️ For more detailed instructions, please see the [Releasing Guide](https://github.com/airbytehq/semantic-pr-release-drafter/blob/main/docs/releasing.md).
